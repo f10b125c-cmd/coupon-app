@@ -2209,6 +2209,18 @@ const imageActionBtnStyle = {
   cursor: "pointer",
 };
 
+const secondaryBtn = {
+  padding: "8px 10px",
+  borderRadius: 8,
+  border: `1px solid ${COLORS.line}`,
+  background: "#FFF9F6",
+  color: COLORS.ink,
+  fontFamily: "'M PLUS Rounded 1c', sans-serif",
+  fontWeight: 700,
+  fontSize: 12,
+  cursor: "pointer",
+};
+
 function primaryBtn(bg) {
   return {
     width: "100%",

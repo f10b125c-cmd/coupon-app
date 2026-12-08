@@ -826,7 +826,14 @@ export async function scanText(imageDataUrl, onProgress) {
     // 商品名が弱い場合は、クーポン見出しの文字矩形と既存の容量・引換段落を
     // 切り出して日本語OCRで再読する。画面全体を再送せず、端末表示や広告の混入を抑える。
     if (normalCanvas && extractProductNameReading(lines).confidence !== "high") {
-      const retryRects = findCouponHeadlineRetryRects(lines, normalCanvas.width, normalCanvas.height);
+      // 白文字の見出しをOCRが一度も拾えないと、文字アンカーを使う再読範囲も
+      // 見つからない。ローソン券で使われる青い見出し帯を画像から直接探し、
+      // 背景色を除いて文字だけを白黒化する候補を最優先で読む。
+      const blueHeadlineRect = findBlueCouponHeadlineRetryRect(normalCanvas);
+      const retryRects = [
+        ...(blueHeadlineRect ? [blueHeadlineRect] : []),
+        ...findCouponHeadlineRetryRects(lines, normalCanvas.width, normalCanvas.height),
+      ];
       const existingRect = findProductNameRetryRect(lines, normalCanvas.width, normalCanvas.height);
       if (existingRect) retryRects.push(existingRect);
       const uniqueRects = retryRects.filter((rect, index, all) =>
@@ -849,6 +856,22 @@ export async function scanText(imageDataUrl, onProgress) {
               ctx.imageSmoothingEnabled = false;
               ctx.drawImage(normalCanvas, crop.x, crop.y, crop.width, crop.height,
                 0, 0, canvas.width, canvas.height);
+              if (crop.blueBanner) {
+                const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                for (let i = 0; i < pixels.data.length; i += 4) {
+                  const r = pixels.data[i];
+                  const g = pixels.data[i + 1];
+                  const b = pixels.data[i + 2];
+                  // 青い背景を白、白い見出し文字を黒にする。
+                  const isBlue = b > 90 && b - r > 25 && b - g > 10 && g - r > 10;
+                  const value = isBlue ? 255 : 0;
+                  pixels.data[i] = value;
+                  pixels.data[i + 1] = value;
+                  pixels.data[i + 2] = value;
+                  pixels.data[i + 3] = 255;
+                }
+                ctx.putImageData(pixels, 0, 0);
+              }
               const { data: cropData } = await withTimeout(worker.recognize(
                 canvas.toDataURL("image/png"),
                 { tessedit_pageseg_mode: PSM.SINGLE_BLOCK },
@@ -1428,6 +1451,7 @@ function extractProductNameReading(lines) {
     !isScreenshotChromeText(line.text) && !isSevenOcrArtifactLine(line.text)
   );
   const structured = extractQrGiftProduct(eligible) ||
+    extractKirinNogoshiProduct(eligible) ||
     extractKirinHonKirinProduct(eligible) ||
     extractKirinHarekazeBeneProduct(eligible) ||
     extractKirinHarekazeProduct(eligible) ||
@@ -1470,6 +1494,33 @@ function extractQrGiftProduct(lines) {
     const amount = Number(match[1]);
     if (!Number.isSafeInteger(amount) || amount <= 0) continue;
     return `スシローのギフト ${amount.toLocaleString("ja-JP")}円`;
+  }
+  return "";
+}
+
+// ローソンのキリン「のどごし」券は、白文字の見出しが青帯に載る。
+// 青帯を日本語OCRで再読できたとき、ブランド・商品名・350ml・無料引換が
+// 近接して揃う場合だけ、缶の商品表記へ正規化する。
+function extractKirinNogoshiProduct(lines) {
+  const candidates = lines || [];
+  for (let start = 0; start < candidates.length; start++) {
+    let paragraph = "";
+    for (let end = start; end < candidates.length && end < start + 4; end++) {
+      if (end > start) {
+        const above = candidates[end - 1];
+        const height = Math.max(1, (above.y1 || above.y) - above.y);
+        const gap = candidates[end].y - (above.y1 || above.y);
+        if (gap < 0 || gap > height * 2.2) break;
+      }
+      paragraph += tidySpacing(candidates[end].text || "").replace(/\s+/g, "");
+      const hasBrand = /キリン/u.test(paragraph);
+      const hasProduct = /のどごし/u.test(paragraph);
+      const has350MlCan = /350(?:m|ｍ)(?:l|ｌ|1|i)(?:缶|向)?/iu.test(paragraph);
+      const hasFreeExchangeCoupon = /無料.{0,5}引.{0,6}換.{0,6}(?:クー?ポン|券)/u.test(paragraph);
+      if (hasBrand && hasProduct && has350MlCan && hasFreeExchangeCoupon) {
+        return "キリンのどごし〈生〉350ml缶";
+      }
+    }
   }
   return "";
 }
@@ -1730,6 +1781,82 @@ export function findCouponHeadlineRetryRects(lines, width, height) {
     if (selected.length === 2) break;
   }
   return selected;
+}
+
+// 最初のOCRで文字アンカーを拾えなかった場合の補助。画面幅の大半を占める
+// 青い帯を探し、見出し候補を切り出す。商品名は抽出時にブランド等の根拠も確認する。
+function findBlueCouponHeadlineRetryRect(sourceCanvas) {
+  if (!sourceCanvas?.width || !sourceCanvas?.height) return null;
+
+  const scale = Math.min(1, 600 / sourceCanvas.width);
+  const width = Math.max(1, Math.round(sourceCanvas.width * scale));
+  const height = Math.max(1, Math.round(sourceCanvas.height * scale));
+  const sample = document.createElement("canvas");
+  sample.width = width;
+  sample.height = height;
+  const sampleContext = sample.getContext("2d", { willReadFrequently: true });
+  if (!sampleContext) return null;
+  sampleContext.drawImage(sourceCanvas, 0, 0, width, height);
+  const pixels = sampleContext.getImageData(0, 0, width, height).data;
+  const rowHits = new Uint16Array(height);
+  const isBluePixel = (r, g, b) => b > 90 && b - r > 25 && b - g > 10 && g - r > 10;
+
+  for (let y = 0; y < height; y++) {
+    let hits = 0;
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      if (isBluePixel(pixels[i], pixels[i + 1], pixels[i + 2])) hits++;
+    }
+    rowHits[y] = hits;
+  }
+
+  const minHits = Math.ceil(width * 0.55);
+  const minHeight = Math.max(10, Math.round(height * 0.02));
+  const maxHeight = Math.round(height * 0.2);
+  const groups = [];
+  for (let y = 0; y < height; y++) {
+    if (rowHits[y] < minHits) continue;
+    const previous = groups[groups.length - 1];
+    if (!previous || y - previous.end > 2) groups.push({ start: y, end: y, hits: rowHits[y], rows: 1 });
+    else {
+      previous.end = y;
+      previous.hits += rowHits[y];
+      previous.rows++;
+    }
+  }
+
+  const candidates = groups
+    .filter((group) => group.rows >= minHeight && group.rows <= maxHeight)
+    .map((group) => ({ ...group, score: group.hits }))
+    .sort((a, b) => b.score - a.score);
+  const best = candidates[0];
+  if (!best) return null;
+
+  const xHits = new Uint16Array(width);
+  for (let y = best.start; y <= best.end; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      if (isBluePixel(pixels[i], pixels[i + 1], pixels[i + 2])) xHits[x]++;
+    }
+  }
+  const minColumnHits = Math.ceil(best.rows * 0.5);
+  let left = xHits.findIndex((hits) => hits >= minColumnHits);
+  let right = xHits.length - 1;
+  while (right >= 0 && xHits[right] < minColumnHits) right--;
+  if (left < 0 || right <= left) return null;
+
+  const sourceX = Math.max(0, Math.floor(left / scale));
+  const sourceRight = Math.min(sourceCanvas.width, Math.ceil((right + 1) / scale));
+  const sourceY = Math.max(0, Math.floor(best.start / scale));
+  const sourceBottom = Math.min(sourceCanvas.height, Math.ceil((best.end + 1) / scale));
+  if (sourceRight - sourceX < sourceCanvas.width * 0.5 || sourceBottom - sourceY < 12) return null;
+  return {
+    x: sourceX,
+    y: sourceY,
+    width: sourceRight - sourceX,
+    height: sourceBottom - sourceY,
+    blueBanner: true,
+  };
 }
 
 // この2種選択券の画像内キャプションにはシリーズ名が省略され、下部説明には

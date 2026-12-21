@@ -554,6 +554,19 @@ function TicketCard({ coupon, onOpen, selected, onToggleSelect }) {
           <StampBadge status={status} />
         </div>
         <AutoFitCouponName>{displayName(coupon)}</AutoFitCouponName>
+        {status === "used" && (
+          <div
+            style={{
+              marginTop: 4,
+              color: COLORS.crimson,
+              fontFamily: "'M PLUS Rounded 1c', sans-serif",
+              fontSize: 12,
+              fontWeight: 700,
+            }}
+          >
+            使用日 {fmtDateShort(coupon.usedAt) || "未記録"}
+          </div>
+        )}
         {coupon.productNameCandidate && (
           <div
             style={{
@@ -1939,6 +1952,7 @@ function DetailModal({
               <Clock size={13} />
               期限 {fmtDate(coupon.expiresAt)}
               <StoreBadge store={coupon.store} small />
+              {status === "used" && <span>使用日 {coupon.usedAt ? fmtDate(coupon.usedAt) : "未記録"}</span>}
             </div>
 
             {(coupon.productImageDataUrl || coupon.imageDataUrl) && (

@@ -554,19 +554,6 @@ function TicketCard({ coupon, onOpen, selected, onToggleSelect }) {
           <StampBadge status={status} />
         </div>
         <AutoFitCouponName>{displayName(coupon)}</AutoFitCouponName>
-        {status === "used" && (
-          <div
-            style={{
-              marginTop: 4,
-              color: COLORS.crimson,
-              fontFamily: "'M PLUS Rounded 1c', sans-serif",
-              fontSize: 12,
-              fontWeight: 700,
-            }}
-          >
-            使用日 {fmtDateShort(coupon.usedAt) || "未記録"}
-          </div>
-        )}
         {coupon.productNameCandidate && (
           <div
             style={{
@@ -668,6 +655,20 @@ function TicketCard({ coupon, onOpen, selected, onToggleSelect }) {
           padding: "10px 6px",
         }}
       >
+        {status === "used" && (
+          <div
+            aria-label={`使用日 ${fmtDateShort(coupon.usedAt) || "未記録"}`}
+            style={{
+              color: COLORS.crimson,
+              fontFamily: "'M PLUS Rounded 1c', sans-serif",
+              fontSize: 12,
+              fontWeight: 700,
+              whiteSpace: "nowrap",
+            }}
+          >
+            {fmtDateShort(coupon.usedAt) || "未記録"}
+          </div>
+        )}
         <div
           style={{
             fontFamily: "'M PLUS Rounded 1c', sans-serif",
